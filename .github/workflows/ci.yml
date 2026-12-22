@@ -41,4 +41,5 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
         run: |
           export VERSION="sha-${GITHUB_SHA:0:7}"
-          ko build --sbom=none --bare --tags "$VERSION,latest" ./cmd/yggdrasil
+          ko build --sbom=none --bare --tags "$VERSION,latest" \
+            --image-label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" ./cmd/yggdrasil
