@@ -126,8 +126,10 @@ type tvdbSeries struct {
 	} `json:"remoteIds"`
 	Translations struct {
 		NameTranslations []struct {
-			Name     string `json:"name"`
-			Language string `json:"language"`
+			Name      string `json:"name"`
+			Language  string `json:"language"`
+			IsAlias   bool   `json:"isAlias"`
+			IsPrimary bool   `json:"isPrimary"`
 		} `json:"nameTranslations"`
 		OverviewTranslations []struct {
 			Overview string `json:"overview"`
@@ -187,11 +189,7 @@ func (t *TVDB) Series(ctx context.Context, id int) (*Series, error) {
 func mapTVDBSeries(r tvdbSeries) Series {
 	s := Series{TvdbID: r.ID, Title: r.Name, OriginalTitle: r.Name, Year: year(r.FirstAired), Overview: r.Overview,
 		Status: strings.ToLower(r.Status.Name), Runtime: r.AverageRuntime, Network: r.OriginalNetwork.Name, Poster: r.Image}
-	for _, n := range r.Translations.NameTranslations {
-		if n.Language == "eng" && n.Name != "" {
-			s.Title = n.Name
-		}
-	}
+	s.Title = englishName(r)
 	for _, o := range r.Translations.OverviewTranslations {
 		if o.Language == "eng" && o.Overview != "" {
 			s.Overview = o.Overview
@@ -216,6 +214,28 @@ func mapTVDBSeries(r tvdbSeries) Series {
 		}
 	}
 	return s
+}
+
+// englishName is a series' English name: its own name when it is English, else
+// its primary English translation. Aliases are listed among the translations
+// too (81189 has "Breaking Bad: Original Minisodes") and are never used.
+func englishName(r tvdbSeries) string {
+	if r.OriginalLanguage == "eng" && r.Name != "" {
+		return r.Name
+	}
+	name := ""
+	for _, n := range r.Translations.NameTranslations {
+		if n.Language != "eng" || n.Name == "" || n.IsAlias {
+			continue
+		}
+		if n.IsPrimary {
+			return n.Name
+		}
+		if name == "" {
+			name = n.Name
+		}
+	}
+	return cmp.Or(name, r.Name)
 }
 
 // SearchSeries searches TheTVDB by title.

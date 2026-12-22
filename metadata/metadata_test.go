@@ -196,6 +196,35 @@ func TestTVDB(t *testing.T) {
 	}
 }
 
+// TheTVDB lists English aliases among the translations (81189 has "Breaking Bad:
+// Original Minisodes"): an English series keeps its own name, others take the
+// primary English translation.
+func TestTVDBEnglishName(t *testing.T) {
+	type tr = struct {
+		Name      string `json:"name"`
+		Language  string `json:"language"`
+		IsAlias   bool   `json:"isAlias"`
+		IsPrimary bool   `json:"isPrimary"`
+	}
+	for _, c := range []struct {
+		lang, name, want string
+		trs              []tr
+	}{
+		{"eng", "Breaking Bad", "Breaking Bad", []tr{{"Breaking Bad", "eng", false, true}, {"Breaking Bad: Original Minisodes", "eng", true, false}}},
+		{"jpn", "進撃の巨人", "Attack on Titan", []tr{{"Shingeki", "eng", true, false}, {"Attack on Titan", "eng", false, true}, {"AoT", "eng", false, false}}},
+		{"jpn", "進撃の巨人", "AoT", []tr{{"Shingeki", "eng", true, false}, {"AoT", "eng", false, false}}},
+		{"jpn", "進撃の巨人", "進撃の巨人", nil},
+	} {
+		var r tvdbSeries
+		r.Name, r.OriginalLanguage = c.name, c.lang
+		b, _ := json.Marshal(map[string]any{"nameTranslations": c.trs})
+		json.Unmarshal(b, &r.Translations)
+		if got := mapTVDBSeries(r).Title; got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 const movie = `{"id":603,"imdb_id":"tt0133093","title":"The Matrix","original_title":"The Matrix","original_language":"en",
 "status":"Released","release_date":"1999-03-30","runtime":136,"poster_path":"/m.jpg",
 "release_dates":{"results":[{"iso_3166_1":"US","release_dates":[{"release_date":"1999-03-31T00:00:00.000Z","type":3},{"release_date":"1999-03-24T00:00:00.000Z","type":1},{"release_date":"1999-11-25T00:00:00.000Z","type":5}]},
