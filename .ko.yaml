@@ -1,0 +1,15 @@
+# ko builds the container without docker: cross-compiles the binary and layers
+# it onto a distroless base (non-root uid 65532, CA certs, tzdata included).
+defaultBaseImage: gcr.io/distroless/static-debian12:nonroot
+defaultPlatforms:
+  - linux/amd64
+builds:
+  - id: yggdrasil
+    main: ./cmd/yggdrasil
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{.Env.VERSION}}
