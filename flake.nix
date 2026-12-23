@@ -19,7 +19,7 @@
           pname = "yggdrasil";
           inherit version;
           src = self;
-          vendorHash = "sha256-h49chNxOMzKUKN26Hf51eZjtfu7zIY0PRhI5w8XhDrQ=";
+          vendorHash = "sha256-KK+KkCqN/GA9U2FfzToAgTy80pDOSCpryXMRlMUrxg0=";
           subPackages = [ "cmd/yggdrasil" ];
           env.CGO_ENABLED = "0";
           ldflags = [

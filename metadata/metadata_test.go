@@ -425,3 +425,57 @@ func TestTVDBRelogin(t *testing.T) {
 		t.Errorf("logins %d, want 2", n)
 	}
 }
+
+// Concurrent requests for one URL on a cold cache ask the service once.
+func TestFetchJoined(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		fmt.Fprint(w, `{"n":1}`)
+	}))
+	defer srv.Close()
+	f := &fetcher{client: srv.Client(), now: time.Now}
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			var v struct{ N int }
+			if err := f.getJSON(context.Background(), srv.URL, &v); err != nil || v.N != 1 {
+				t.Error(v, err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+}
+
+// A joined request whose maker went away is asked again for the others.
+func TestFetchJoinedCancel(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `{"n":1}`)
+	}))
+	defer srv.Close()
+	f := &fetcher{client: srv.Client(), now: time.Now}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { f.getJSON(ctx, srv.URL, &struct{}{}) })
+	for hits.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	errc := make(chan error)
+	var v struct{ N int }
+	go func() { errc <- f.getJSON(context.Background(), srv.URL, &v) }()
+	time.Sleep(50 * time.Millisecond) // joined
+	cancel()
+	if err := <-errc; err != nil || v.N != 1 {
+		t.Error(v, err)
+	}
+	wg.Wait()
+}

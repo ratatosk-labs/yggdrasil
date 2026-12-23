@@ -16,12 +16,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
+
+	"github.com/ratatosk-labs/yggdrasil/redact"
 )
 
 // ErrNotFound is returned when the service does not know the ID.
@@ -126,6 +129,9 @@ type fetcher struct {
 	auth func(ctx context.Context, req *http.Request) error
 	// reauth drops credentials the service refused (401), so the retry gets new ones.
 	reauth func()
+	// inflight joins concurrent requests for one URL: a burst on a cold cache
+	// asks the service once.
+	inflight singleflight.Group
 }
 
 // getJSON fetches url (or uses a cached copy younger than ttl) into v. While
@@ -140,7 +146,7 @@ func (f *fetcher) getJSON(ctx context.Context, url string, v any) error {
 			stale = body
 		}
 	}
-	body, err := f.fetch(ctx, url, v)
+	err := f.fetchShared(ctx, url, v)
 	if err != nil {
 		var se *statusError
 		down := !errors.Is(err, ErrNotFound) && ctx.Err() == nil && (!errors.As(err, &se) || se.code >= 500)
@@ -150,10 +156,32 @@ func (f *fetcher) getJSON(ctx context.Context, url string, v any) error {
 		}
 		return err
 	}
-	if f.cache != nil {
-		f.cache.Put(ctx, url, body, f.now())
-	}
 	return nil
+}
+
+// fetchShared fetches url into v and caches it, joining a request for url
+// already under way.
+func (f *fetcher) fetchShared(ctx context.Context, url string, v any) error {
+	led := false
+	res, err, _ := f.inflight.Do(url, func() (any, error) {
+		led = true
+		body, err := f.fetch(ctx, url, v)
+		if err == nil && f.cache != nil {
+			f.cache.Put(ctx, url, body, f.now())
+		}
+		return body, err
+	})
+	if led {
+		return err
+	}
+	if err != nil && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		// the caller that made the request went away; ask again
+		return f.fetchShared(ctx, url, v)
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(res.([]byte), v)
 }
 
 // search fetches url into v without the cache: results change as the
@@ -230,12 +258,10 @@ func (f *fetcher) request(ctx context.Context, url string, v any, timer *time.Ti
 	}
 	start := time.Now()
 	resp, err := f.client.Do(req)
-	timer.Stop() // the body may take longer
-	var ue *neturl.Error
-	if errors.As(err, &ue) {
-		ue.URL = url // auth may have put a key in the request's query
-	}
-	if d := time.Since(start); d > 3*time.Second { // the services stall now and then
+	timer.Stop()          // the body may take longer
+	err = redact.Err(err) // auth may have put a key in the request's query
+	if d := time.Since(start); d > 3*time.Second {
+		// the services stall now and then
 		slog.Warn("slow metadata request", "host", req.URL.Host, "path", req.URL.Path, "took", d.Round(time.Millisecond), "err", err)
 	}
 	if err != nil {
