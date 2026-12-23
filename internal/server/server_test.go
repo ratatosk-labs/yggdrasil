@@ -210,3 +210,24 @@ func TestHealth(t *testing.T) {
 		t.Errorf("xem down: %d %v", code, h)
 	}
 }
+
+// A group is an id: anything else would reach other TMDB paths with the server's key.
+func TestBadGroup(t *testing.T) {
+	srv := &Server{TMDB: metadata.NewTMDB(http.DefaultClient, nil, "test", func() string { return "k" }, "http://127.0.0.1:1/")}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/tmdb/series/1?group=../../account", nil)
+	req.Header.Set("User-Agent", "ratatosk/test")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status %d", rec.Code)
+	}
+}
+
+// Upstream failures are logged, not sent: their messages name upstream URLs.
+func TestUpstreamErrorBody(t *testing.T) {
+	rec := httptest.NewRecorder()
+	reply(rec, nil, errors.New("Get \"https://api.example/?api_key=k\": boom"))
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "api_key") {
+		t.Errorf("%d %q", rec.Code, rec.Body.String())
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -123,6 +124,8 @@ type fetcher struct {
 	headerTimeout time.Duration
 	// auth adds credentials to a request; they are not part of the cache key.
 	auth func(ctx context.Context, req *http.Request) error
+	// reauth drops credentials the service refused (401), so the retry gets new ones.
+	reauth func()
 }
 
 // getJSON fetches url (or uses a cached copy younger than ttl) into v. While
@@ -182,6 +185,10 @@ func (f *fetcher) fetch(ctx context.Context, url string, v any) ([]byte, error) 
 			wait(ctx, se.retryAfter) // TMDB limits requests per IP
 			continue
 		}
+		if errors.As(err, &se) && se.code == http.StatusUnauthorized && f.reauth != nil && ctx.Err() == nil {
+			f.reauth()
+			continue
+		}
 		retry := ctx.Err() == nil && (stalled || errors.As(err, &se) && se.code >= 500 ||
 			err != nil && !errors.As(err, &se) && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNoKey) && !isJSONError(err))
 		if !retry {
@@ -223,7 +230,11 @@ func (f *fetcher) request(ctx context.Context, url string, v any, timer *time.Ti
 	}
 	start := time.Now()
 	resp, err := f.client.Do(req)
-	timer.Stop()                                   // the body may take longer
+	timer.Stop() // the body may take longer
+	var ue *neturl.Error
+	if errors.As(err, &ue) {
+		ue.URL = url // auth may have put a key in the request's query
+	}
 	if d := time.Since(start); d > 3*time.Second { // the services stall now and then
 		slog.Warn("slow metadata request", "host", req.URL.Host, "path", req.URL.Path, "took", d.Round(time.Millisecond), "err", err)
 	}

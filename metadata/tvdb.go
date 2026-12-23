@@ -32,8 +32,15 @@ type TVDB struct {
 func NewTVDB(client *http.Client, cache Cache, userAgent string, cred func() (key, pin string), base string) *TVDB {
 	t := &TVDB{base: cmp.Or(base, "https://api4.thetvdb.com/v4/"), client: client, cred: cred}
 	t.f = &fetcher{client: client, cache: cache, ttl: 12 * time.Hour, now: time.Now,
-		headers: map[string]string{"User-Agent": userAgent}, auth: t.auth}
+		headers: map[string]string{"User-Agent": userAgent}, auth: t.auth, reauth: t.dropToken}
 	return t
+}
+
+// dropToken forgets a token TheTVDB refused, so the next request logs in again.
+func (t *TVDB) dropToken() {
+	t.mu.Lock()
+	t.token = ""
+	t.mu.Unlock()
 }
 
 // On reports whether a key is set.
@@ -75,6 +82,9 @@ func (t *TVDB) login(ctx context.Context, key, pin string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range t.f.headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("tvdb login: %w", err)

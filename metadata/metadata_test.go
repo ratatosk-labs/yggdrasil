@@ -382,3 +382,46 @@ func TestFetchRetries(t *testing.T) {
 		}
 	}
 }
+
+// A v3 TMDB key travels in the query: a transport error must not carry it into
+// logs or answers.
+func TestTransportErrorHidesKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, _ := w.(http.Hijacker)
+		c, _, _ := hj.Hijack()
+		c.Close() // no answer at all
+	}))
+	defer srv.Close()
+	tm := NewTMDB(srv.Client(), nil, "test", func() string { return "secretkey" }, srv.URL+"/")
+	_, err := tm.Movie(context.Background(), 1)
+	if err == nil || strings.Contains(err.Error(), "secretkey") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// TheTVDB may drop a token before its month is up: a 401 logs in again.
+func TestTVDBRelogin(t *testing.T) {
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			if r.UserAgent() != "test" {
+				t.Errorf("login user agent %q", r.UserAgent())
+			}
+			fmt.Fprintf(w, `{"data":{"token":"tok%d"}}`, logins.Add(1))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer tok2" { // the first token is refused
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+	tv := NewTVDB(srv.Client(), nil, "test", func() (string, string) { return "k", "" }, srv.URL+"/")
+	if _, err := tv.SearchSeries(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if n := logins.Load(); n != 2 {
+		t.Errorf("logins %d, want 2", n)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,11 @@ type Server struct {
 	checkedAt time.Time
 }
 
+// groupID is a TMDB episode group id, or "" for TMDB's own order.
+var groupID = regexp.MustCompile(`^[0-9a-zA-Z]*$`)
+
+var errBadGroup = errors.New("bad group")
+
 // key checks are reused this long; failures shorter
 const (
 	checkTTL  = 5 * time.Minute
@@ -43,7 +49,11 @@ func (s *Server) Handler() http.Handler {
 
 	m.HandleFunc("GET /v1/tmdb/series", query(s.TMDB.SearchSeries))
 	m.HandleFunc("GET /v1/tmdb/series/{id}", withID(func(ctx context.Context, id int, r *http.Request) (any, error) {
-		return s.TMDB.Series(ctx, id, r.URL.Query().Get("group"))
+		group := r.URL.Query().Get("group")
+		if !groupID.MatchString(group) {
+			return nil, errBadGroup
+		}
+		return s.TMDB.Series(ctx, id, group)
 	}))
 	m.HandleFunc("GET /v1/tmdb/series/{id}/groups", withID(func(ctx context.Context, id int, _ *http.Request) (any, error) {
 		return s.TMDB.EpisodeGroups(ctx, id)
@@ -221,6 +231,10 @@ func reply(w http.ResponseWriter, v any, err error) {
 		w.Header().Set("Cache-Control", notFoundCache)
 		http.Error(w, "not found", http.StatusNotFound)
 		return
+	case errors.Is(err, errBadGroup):
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	case errors.Is(err, metadata.ErrNoKey):
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -228,7 +242,7 @@ func reply(w http.ResponseWriter, v any, err error) {
 	case err != nil:
 		slog.Warn("lookup failed", "err", err)
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, "the metadata service failed", http.StatusBadGateway) // details stay in the log
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
